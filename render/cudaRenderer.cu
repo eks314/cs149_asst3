@@ -613,56 +613,59 @@ constexpr short MAX_INTERSECTION_COUNT = 10;
 //
 // Each thread shades a pixel, using the list of circles that
 // potentially contribute to that pixel in reverse order.
-__global__ void kernelShadeTouchCirclesReverse() {
+// clearInShade: the image was not cleared; use a white background and write every pixel.
+__global__ void kernelShadeTouchCirclesReverse(bool clearInShade) {
 
     int pixelX = blockIdx.x * blockDim.x + threadIdx.x;
     int pixelY = blockIdx.y * blockDim.y + threadIdx.y;
     int cell = blockIdx.x + blockIdx.y * gridDim.x;
 
     short imageWidth = cuConstRendererParams.imageWidth;
-    short imageHeight = cuConstRendererParams.imageHeight;
-    float invWidth = 1.f / imageWidth;
-    float invHeight = 1.f / imageHeight;
+    float4* imgPtr = (float4*)(&cuConstRendererParams.imageData[4 * (pixelY * imageWidth + pixelX)]);
 
     ushort touchesCount = cuConstRendererParams.touchCirclesCount[cell];
+    if (touchesCount == 0)
+    {
+        // No circles touch this tile: the pixel is just the background.
+        if (clearInShade)
+            *imgPtr = make_float4(1.f, 1.f, 1.f, 1.f);
+        return;
+    }
+
+    float invWidth = 1.f / imageWidth;
+    float invHeight = 1.f / cuConstRendererParams.imageHeight;
+    float2 pixelCenter = make_float2(invWidth * (static_cast<float>(pixelX) + 0.5f),
+        invHeight * (static_cast<float>(pixelY) + 0.5f));
+
     TouchCircle* circlesEndPtr = &cuConstRendererParams.touchCircles[cell * MAX_CIRCLES_PER_BLOCK];
     TouchCircle* circlesPtr = circlesEndPtr + touchesCount;
     circlesPtr--;
     circlesEndPtr--;
 
-    float2 pixelCenter = make_float2(invWidth * (static_cast<float>(pixelX) + 0.5f),
-        invHeight * (static_cast<float>(pixelY) + 0.5f));
+    float4 currentColor = { 0, 0, 0, 0 };
 
-    if (circlesPtr > circlesEndPtr)
+    short intersectionCount = 0;
+    float multiplier = 1.0f;
+
+    do
     {
-        short imageWidth = cuConstRendererParams.imageWidth;
-
-        float4* imgPtr = (float4*)(&cuConstRendererParams.imageData[4 * (pixelY * imageWidth + pixelX)]);
-        float4 currentColor = { 0, 0, 0, 0 };
-
-        short intersectionCount = 0;
-        float multiplier = 1.0f;
-
-        do
+        shadeReverse(currentColor, intersectionCount, multiplier, circlesPtr->colour, pixelCenter, circlesPtr->pos_radius);
+        if (intersectionCount >= MAX_INTERSECTION_COUNT)
         {
-            shadeReverse(currentColor, intersectionCount, multiplier, circlesPtr->colour, pixelCenter, circlesPtr->pos_radius);
-            if (intersectionCount >= MAX_INTERSECTION_COUNT)
-            {
-                break;
-            }
-            circlesPtr--;
-        } while (circlesPtr > circlesEndPtr);
-
-        if (intersectionCount < MAX_INTERSECTION_COUNT)
-        {
-            float4 background = *imgPtr;
-            currentColor.x += multiplier * background.x;
-            currentColor.y += multiplier * background.y;
-            currentColor.z += multiplier * background.z;
-            currentColor.w += multiplier * background.w;
+            break;
         }
-        *imgPtr = currentColor;
+        circlesPtr--;
+    } while (circlesPtr > circlesEndPtr);
+
+    if (intersectionCount < MAX_INTERSECTION_COUNT)
+    {
+        float4 background = clearInShade ? make_float4(1.f, 1.f, 1.f, 1.f) : *imgPtr;
+        currentColor.x += multiplier * background.x;
+        currentColor.y += multiplier * background.y;
+        currentColor.z += multiplier * background.z;
+        currentColor.w += multiplier * background.w;
     }
+    *imgPtr = currentColor;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -886,10 +889,22 @@ CudaRenderer::clearImage() {
         (image->height + blockDim.y - 1) / blockDim.y);
 
     if (sceneName == SNOWFLAKES || sceneName == SNOWFLAKES_SINGLE_FRAME) {
+        // Gradient background: clear it here, the shade kernel reads it back.
+        clearInShade = false;
         kernelClearImageSnowflake<<<gridDim, blockDim>>>();
+        cudaDeviceSynchronize();
     } else {
-        kernelClearImage<<<gridDim, blockDim>>>(1.f, 1.f, 1.f, 1.f);
+        // Constant white background: skip the clear, kernelShadeTouchCirclesReverse
+        // writes the background into every pixel itself.
+        clearInShade = true;
     }
+}
+
+// Run the deferred white clear, for renderers that expect a cleared image.
+static void clearImageWhite(int width, int height) {
+    dim3 blockDim(16, 16, 1);
+    dim3 gridDim((width + blockDim.x - 1) / blockDim.x, (height + blockDim.y - 1) / blockDim.y);
+    kernelClearImage<<<gridDim, blockDim>>>(1.f, 1.f, 1.f, 1.f);
     cudaDeviceSynchronize();
 }
 
@@ -923,6 +938,11 @@ CudaRenderer::render() {
 
 void
 CudaRenderer::renderBlunt() {
+    // kernelShadeTouchCircles blends onto an already-cleared image.
+    if (clearInShade) {
+        clearImageWhite(image->width, image->height);
+        clearInShade = false;
+    }
     {
         cudaMemset(touchCirclesCount, 0, N_BLOCKS * sizeof(decltype(*touchCirclesCount)));
 
@@ -974,7 +994,7 @@ CudaRenderer::renderReverse() {
         dim3 blockDim(BLOCK_SIZE, BLOCK_SIZE);
         dim3 gridDim(xBlocks, yBlocks);
 
-        kernelShadeTouchCirclesReverse <<<gridDim, blockDim>>> ();
+        kernelShadeTouchCirclesReverse <<<gridDim, blockDim>>> (clearInShade);
         cudaDeviceSynchronize();
     }
 }
