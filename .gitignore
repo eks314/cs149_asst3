@@ -3,3 +3,5 @@ bin/
 obj/
 render/objs
 .vs/
+render/objs_hip
+render/render
