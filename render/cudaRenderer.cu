@@ -962,7 +962,7 @@ CudaRenderer::renderReverse() {
         dim3 blockDim(xBlocks, yBlocks);
         dim3 gridDim(1, 1);
 
-        kernelBuildTouchCircles << < gridDim, blockDim >> > ();
+        kernelBuildTouchCircles <<<gridDim, blockDim>>> ();
         cudaDeviceSynchronize();
     }
 
@@ -974,7 +974,7 @@ CudaRenderer::renderReverse() {
         dim3 blockDim(BLOCK_SIZE, BLOCK_SIZE);
         dim3 gridDim(xBlocks, yBlocks);
 
-        kernelShadeTouchCirclesReverse << < gridDim, blockDim >> > ();
+        kernelShadeTouchCirclesReverse <<<gridDim, blockDim>>> ();
         cudaDeviceSynchronize();
     }
 }
