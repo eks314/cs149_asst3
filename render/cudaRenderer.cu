@@ -621,53 +621,51 @@ __global__ void kernelShadeTouchCirclesReverse(bool clearInShade) {
     int cell = blockIdx.x + blockIdx.y * gridDim.x;
 
     short imageWidth = cuConstRendererParams.imageWidth;
-    short imageHeight = cuConstRendererParams.imageHeight;
-    float invWidth = 1.f / imageWidth;
-    float invHeight = 1.f / imageHeight;
+    float4* imgPtr = (float4*)(&cuConstRendererParams.imageData[4 * (pixelY * imageWidth + pixelX)]);
 
     ushort touchesCount = cuConstRendererParams.touchCirclesCount[cell];
+    if (touchesCount == 0)
+    {
+        // No circles touch this tile: the pixel is just the background.
+        if (clearInShade)
+            *imgPtr = make_float4(1.f, 1.f, 1.f, 1.f);
+        return;
+    }
+
+    float invWidth = 1.f / imageWidth;
+    float invHeight = 1.f / cuConstRendererParams.imageHeight;
+    float2 pixelCenter = make_float2(invWidth * (static_cast<float>(pixelX) + 0.5f),
+        invHeight * (static_cast<float>(pixelY) + 0.5f));
+
     TouchCircle* circlesEndPtr = &cuConstRendererParams.touchCircles[cell * MAX_CIRCLES_PER_BLOCK];
     TouchCircle* circlesPtr = circlesEndPtr + touchesCount;
     circlesPtr--;
     circlesEndPtr--;
 
-    float2 pixelCenter = make_float2(invWidth * (static_cast<float>(pixelX) + 0.5f),
-        invHeight * (static_cast<float>(pixelY) + 0.5f));
+    float4 currentColor = { 0, 0, 0, 0 };
 
-    float4* imgPtr = (float4*)(&cuConstRendererParams.imageData[4 * (pixelY * imageWidth + pixelX)]);
+    short intersectionCount = 0;
+    float multiplier = 1.0f;
 
-    if (circlesPtr > circlesEndPtr)
+    do
     {
-        float4 currentColor = { 0, 0, 0, 0 };
-
-        short intersectionCount = 0;
-        float multiplier = 1.0f;
-
-        do
+        shadeReverse(currentColor, intersectionCount, multiplier, circlesPtr->colour, pixelCenter, circlesPtr->pos_radius);
+        if (intersectionCount >= MAX_INTERSECTION_COUNT)
         {
-            shadeReverse(currentColor, intersectionCount, multiplier, circlesPtr->colour, pixelCenter, circlesPtr->pos_radius);
-            if (intersectionCount >= MAX_INTERSECTION_COUNT)
-            {
-                break;
-            }
-            circlesPtr--;
-        } while (circlesPtr > circlesEndPtr);
-
-        if (intersectionCount < MAX_INTERSECTION_COUNT)
-        {
-            float4 background = clearInShade ? make_float4(1.f, 1.f, 1.f, 1.f) : *imgPtr;
-            currentColor.x += multiplier * background.x;
-            currentColor.y += multiplier * background.y;
-            currentColor.z += multiplier * background.z;
-            currentColor.w += multiplier * background.w;
+            break;
         }
-        *imgPtr = currentColor;
-    }
-    else if (clearInShade)
+        circlesPtr--;
+    } while (circlesPtr > circlesEndPtr);
+
+    if (intersectionCount < MAX_INTERSECTION_COUNT)
     {
-        // No circles touch this pixel: it is just the background.
-        *imgPtr = make_float4(1.f, 1.f, 1.f, 1.f);
+        float4 background = clearInShade ? make_float4(1.f, 1.f, 1.f, 1.f) : *imgPtr;
+        currentColor.x += multiplier * background.x;
+        currentColor.y += multiplier * background.y;
+        currentColor.z += multiplier * background.z;
+        currentColor.w += multiplier * background.w;
     }
+    *imgPtr = currentColor;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
