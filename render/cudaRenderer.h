@@ -30,6 +30,10 @@ private:
     void*  touchCircles;
     ushort* touchCirclesCount;
 
+    // True when clearImage() skipped the clear because the background is a constant
+    // colour: the shade kernel then writes the background itself (saves a full-image write).
+    bool clearInShade = false;
+
 public:
 
     CudaRenderer();
